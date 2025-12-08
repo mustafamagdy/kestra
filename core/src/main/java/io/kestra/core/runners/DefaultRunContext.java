@@ -10,6 +10,7 @@ import io.kestra.core.models.executions.AbstractMetricEntry;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.Task;
 import io.kestra.core.models.triggers.AbstractTrigger;
+import io.kestra.core.services.AssetManagerFactory;
 import io.kestra.core.services.KVStoreService;
 import io.kestra.core.storages.Storage;
 import io.kestra.core.storages.StorageInterface;
@@ -52,6 +53,7 @@ public class DefaultRunContext extends RunContext {
     private MetricRegistry meterRegistry;
     private VersionProvider version;
     private KVStoreService kvStoreService;
+    private AssetManagerFactory assetManagerFactory;
     private Optional<String> secretKey;
     private WorkingDir workingDir;
     private Validator validator;
@@ -159,6 +161,7 @@ public class DefaultRunContext extends RunContext {
             this.secretKey = applicationContext.getProperty("kestra.encryption.secret-key", String.class);
             this.validator = applicationContext.getBean(Validator.class);
             this.localPath = applicationContext.getBean(LocalPathFactory.class).createLocalPath(this);
+            this.assetManagerFactory = applicationContext.getBean(AssetManagerFactory.class);
         }
     }
 
@@ -531,6 +534,20 @@ public class DefaultRunContext extends RunContext {
      * {@inheritDoc}
      */
     @Override
+    public ExecutionInfo executionInfo() {
+        return new ExecutionInfo(
+            (String) this.getVariables().get("executionId"),
+            Optional.ofNullable(this.getVariables().get("taskrun"))
+                .map(Map.class::cast)
+                .map(m -> (String) m.get("id"))
+                .orElse(null)
+        );
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
     @SuppressWarnings("unchecked")
     public FlowInfo flowInfo() {
         Map<String, Object> flow = (Map<String, Object>) this.getVariables().get("flow");
@@ -582,6 +599,11 @@ public class DefaultRunContext extends RunContext {
     @Override
     public AclChecker acl() {
         return new AclCheckerImpl(this.applicationContext, flowInfo());
+    }
+
+    @Override
+    public Assets assets() {
+        return assetManagerFactory.of(applicationContext, this.flowInfo(), this.executionInfo());
     }
 
     @Override
