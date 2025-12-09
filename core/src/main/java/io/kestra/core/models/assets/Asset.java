@@ -79,7 +79,7 @@ public abstract class Asset implements HasUID, DeletedInterface {
         this.type = type;
         this.displayName = displayName;
         this.description = description;
-        this.metadata = Optional.ofNullable(metadata).orElse(new HashMap<>());
+        this.metadata = Optional.ofNullable(metadata).map(HashMap::new).orElse(new HashMap<>());
         this.created = Optional.ofNullable(created).orElse(Instant.now());
         this.updated = updated;
         this.deleted = deleted;

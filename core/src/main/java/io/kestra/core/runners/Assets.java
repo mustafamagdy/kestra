@@ -1,12 +1,12 @@
 package io.kestra.core.runners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import io.kestra.core.models.assets.AssetIdentifier;
-import io.kestra.core.models.assets.AssetSource;
+import io.kestra.core.models.assets.Asset;
 import io.kestra.core.queues.QueueException;
 
-public interface Assets {
-    void assetUsed(AssetIdentifier assetId) throws JsonProcessingException, QueueException;
+import java.util.List;
 
-    AssetSource upsert(AssetSource asset) throws QueueException;
+public interface Assets {
+    void upsert(Asset asset) throws QueueException;
+
+    List<Asset> outputs();
 }

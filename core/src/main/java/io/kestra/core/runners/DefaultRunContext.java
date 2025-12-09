@@ -603,7 +603,7 @@ public class DefaultRunContext extends RunContext {
 
     @Override
     public Assets assets() {
-        return assetManagerFactory.of(applicationContext, this.flowInfo(), this.executionInfo());
+        return assetManagerFactory.of(this.flowInfo(), this.executionInfo());
     }
 
     @Override
