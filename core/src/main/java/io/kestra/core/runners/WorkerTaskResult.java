@@ -22,14 +22,8 @@ public class WorkerTaskResult implements HasUID {
 
     List<TaskRun> dynamicTaskRuns;
 
-    List<Asset> outputAssets;
-
     public WorkerTaskResult(TaskRun taskRun) {
-        this(taskRun, new ArrayList<>(), new ArrayList<>());
-    }
-
-    public WorkerTaskResult(TaskRun taskRun, List<TaskRun> dynamicTaskRuns) {
-        this(taskRun, dynamicTaskRuns, new ArrayList<>());
+        this(taskRun, new ArrayList<>());
     }
 
     /**

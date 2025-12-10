@@ -11,6 +11,7 @@ import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.retrys.AbstractRetry;
 import io.kestra.core.runners.RunContext;
 import io.kestra.plugin.core.flow.WorkingDirectory;
+import jakarta.annotation.Nullable;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Size;
 import lombok.Builder;
@@ -81,6 +82,7 @@ abstract public class Task implements TaskInterface {
 
     @PluginProperty(hidden = true, group = PluginProperty.CORE_GROUP)
     @Valid
+    @Nullable
     private AssetsDeclaration assets;
 
     public Optional<Task> findById(String id) {

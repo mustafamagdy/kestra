@@ -6,6 +6,7 @@ import com.google.common.base.CaseFormat;
 import com.google.common.collect.ImmutableMap;
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
 import io.kestra.core.metrics.MetricRegistry;
+import io.kestra.core.models.assets.AssetsDeclaration;
 import io.kestra.core.models.executions.AbstractMetricEntry;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.Task;
@@ -72,6 +73,8 @@ public class DefaultRunContext extends RunContext {
     // those are only used to validate dynamic properties inside the RunContextProperty
     private Task task;
     private AbstractTrigger trigger;
+
+    private Assets assetsManager;
 
     private final AtomicBoolean isInitialized = new AtomicBoolean(false);
 
@@ -603,7 +606,15 @@ public class DefaultRunContext extends RunContext {
 
     @Override
     public Assets assets() {
-        return assetManagerFactory.of(this.flowInfo(), this.executionInfo());
+        if (this.assetsManager == null) {
+            this.assetsManager = assetManagerFactory.of(
+                Optional.ofNullable(task).map(Task::getAssets).map(AssetsDeclaration::isEnableAuto)
+                    .or(() -> Optional.ofNullable(trigger).map(AbstractTrigger::getAssets).map(AssetsDeclaration::isEnableAuto))
+                    .orElse(true)
+            );
+        }
+
+        return this.assetsManager;
     }
 
     @Override

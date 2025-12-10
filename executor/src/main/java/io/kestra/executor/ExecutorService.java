@@ -4,6 +4,10 @@ import io.kestra.core.debug.Breakpoint;
 import io.kestra.core.exceptions.InternalException;
 import io.kestra.core.metrics.MetricRegistry;
 import io.kestra.core.models.Label;
+import io.kestra.core.models.assets.AssetIdentifier;
+import io.kestra.core.models.assets.AssetUser;
+import io.kestra.core.models.assets.AssetsDeclaration;
+import io.kestra.core.models.assets.AssetsInOut;
 import io.kestra.core.models.executions.*;
 import io.kestra.core.models.flows.FlowInterface;
 import io.kestra.core.models.flows.FlowWithSource;
@@ -45,6 +49,7 @@ import java.util.*;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
+import static io.kestra.core.utils.Rethrow.throwConsumer;
 import static io.kestra.core.utils.Rethrow.throwFunction;
 
 @Singleton
@@ -96,6 +101,12 @@ public class ExecutorService {
     @Named(QueueFactoryInterface.WORKERTASKLOG_NAMED)
     private QueueInterface<LogEntry> logQueue;
 
+    @Inject
+    private AssetService assetService;
+
+    @Inject
+    private RunContextInitializer runContextInitializer;
+
     protected FlowMetaStoreInterface flowExecutorInterface() {
         // bean is injected late, so we need to wait
         if (this.flowExecutorInterface == null) {
@@ -122,9 +133,10 @@ public class ExecutorService {
                         .withExecution(newExecution)
                         .withConcurrencyState(ExecutionRunning.ConcurrencyState.QUEUED);
                 }
-                case CANCEL -> executionRunning
-                    .withExecution(executionRunning.getExecution().withState(State.Type.CANCELLED))
-                    .withConcurrencyState(ExecutionRunning.ConcurrencyState.CANCELLED);
+                case CANCEL ->
+                    executionRunning
+                        .withExecution(executionRunning.getExecution().withState(State.Type.CANCELLED))
+                        .withConcurrencyState(ExecutionRunning.ConcurrencyState.CANCELLED);
                 case FAIL -> {
                     var failedExecution = executionRunning.getExecution().failedExecutionFromExecutor(new IllegalStateException("Execution is FAILED due to concurrency limit exceeded"));
                     try {
@@ -239,12 +251,17 @@ public class ExecutorService {
 
         if (parent instanceof FlowableTask<?> flowableParent) {
 
-            RunContext runContext = runContextFactory.of(flow, parent, execution, parentTaskRun);
+            RunContext runContext = runContextInitializer.forExecutor((DefaultRunContext) runContextFactory.of(
+                flow,
+                parent,
+                execution,
+                parentTaskRun
+            ));
 
             // first find the normal ended child tasks and send result
             Optional<State.Type> state;
             try {
-                state = flowableParent.resolveState(runContext, execution, parentTaskRun);
+                 state = flowableParent.resolveState(runContext, execution, parentTaskRun);
             } catch (Exception e) {
                 // This will lead to the next task being still executed, but at least Kestra will not crash.
                 // This is the best we can do, Flowable task should not fail, so it's a kind of panic mode.
@@ -277,15 +294,16 @@ public class ExecutorService {
                         .orElseGet(ArrayList::new);
                     State.Type endedState = endedTask.get().getTaskRun().getState().getCurrent();
                     TaskRunAttempt updated = attempts.getLast().withState(endedState);
-                    attempts.set(attempts.size() - 1, updated);
+                    attempts.set( attempts.size() - 1, updated);
 
-                    return Optional.of(new WorkerTaskResult(
-                        workerTaskResult
-                            .getTaskRun()
-                            .withOutputs(variables)
-                            .withAttempts(attempts)
-                        , new ArrayList<>(),
-                        runContext.assets().outputs()
+                    return Optional.of(new WorkerTaskResult(workerTaskResult
+                        .getTaskRun()
+                        .withOutputs(variables)
+                        .withAssets(new AssetsInOut(
+                            Optional.ofNullable(parent.getAssets()).map(AssetsDeclaration::getInputs).orElse(Collections.emptyList()),
+                            runContext.assets().outputs()
+                        ))
+                        .withAttempts(attempts)
                     ));
                 }
                 return endedTask;
@@ -375,17 +393,20 @@ public class ExecutorService {
                     return taskRun;
                 }
                 FlowableTask<?> flowableTask = (FlowableTask<?>) t.getTask();
-                RunContext runContext = runContextFactory.of(
+                RunContext runContext = runContextInitializer.forExecutor((DefaultRunContext) runContextFactory.of(
                     executor.getFlow(),
                     t.getTask(),
                     executor.getExecution(),
                     t.getTaskRun()
-                );
+                ));
 
                 try {
                     Output outputs = flowableTask.outputs(runContext);
                     Variables variables = variablesService.of(StorageContext.forTask(taskRun), outputs);
-                    taskRun = taskRun.withOutputs(variables);
+                    taskRun = taskRun.withOutputs(variables).withAssets(new AssetsInOut(
+                        Optional.ofNullable(t.getTask().getAssets()).map(AssetsDeclaration::getInputs).orElse(Collections.emptyList()),
+                        runContext.assets().outputs()
+                    ));
 
                 } catch (Exception e) {
                     runContext.logger().warn("Unable to save output on taskRun '{}'", taskRun, e);
@@ -403,7 +424,10 @@ public class ExecutorService {
             .withState(executor.getExecution().guessFinalState(flow));
 
         if (flow.getOutputs() != null) {
-            RunContext runContext = runContextFactory.of(executor.getFlow(), executor.getExecution());
+            RunContext runContext = runContextInitializer.forExecutor((DefaultRunContext) runContextFactory.of(
+                executor.getFlow(),
+                executor.getExecution()
+            ));
 
             try {
                 Map<String, Object> outputs = FlowInputOutput.renderFlowOutputs(flow.getOutputs(), runContext);
@@ -526,7 +550,8 @@ public class ExecutorService {
                     nextRetryDate = behavior.equals(AbstractRetry.Behavior.CREATE_NEW_EXECUTION) ?
                         taskRun.nextRetryDate(retry, executor.getExecution()) :
                         taskRun.nextRetryDate(retry);
-                } else {
+                }
+                else {
                     // Case parent task has a retry
                     AbstractRetry retry = searchForParentRetry(taskRun, executor);
                     if (retry != null) {
@@ -571,10 +596,19 @@ public class ExecutorService {
                     Output newOutput = waitFor.outputs(taskRun);
                     Variables variables = variablesService.of(StorageContext.forTask(taskRun), newOutput);
                     TaskRun updatedTaskRun = taskRun.withOutputs(variables);
-                    RunContext runContext = runContextFactory.of(executor.getFlow(), task, executor.getExecution().withTaskRun(updatedTaskRun), updatedTaskRun);
+                    RunContext runContext = runContextInitializer.forExecutor((DefaultRunContext) runContextFactory.of(
+                        executor.getFlow(),
+                        task,
+                        executor.getExecution().withTaskRun(updatedTaskRun),
+                        updatedTaskRun
+                    ));
                     List<NextTaskRun> next = ((FlowableTask<?>) task).resolveNexts(runContext, executor.getExecution(), updatedTaskRun);
                     Instant nextDate = waitFor.nextExecutionDate(runContext, executor.getExecution(), updatedTaskRun);
-                    if (nextDate != null) {
+                    updatedTaskRun = updatedTaskRun.withAssets(new AssetsInOut(
+                        Optional.ofNullable(task.getAssets()).map(AssetsDeclaration::getInputs).orElse(Collections.emptyList()),
+                        runContext.assets().outputs()
+                    ));
+                     if (nextDate != null) {
                         executionDelays.add(ExecutionDelay.builder()
                             .taskRunId(taskRun.getId())
                             .executionId(executor.getExecution().getId())
@@ -590,7 +624,10 @@ public class ExecutorService {
                 }
             } else if (task instanceof Pause pause && pause.getOnPause() != null) {
                 // if a Pause task defines an onPause, we must create a TaskRun and a WorkerTask
-                RunContext runContext = runContextFactory.of(executor.getFlow(), executor.getExecution());
+                RunContext runContext = runContextInitializer.forExecutor((DefaultRunContext) runContextFactory.of(
+                    executor.getFlow(),
+                    executor.getExecution()
+                ));
                 onPauses.add(WorkerTask.builder()
                     .runContext(runContext)
                     .taskRun(TaskRun.of(
@@ -686,10 +723,13 @@ public class ExecutorService {
 
                 if (task instanceof Pause pauseTask) {
                     if (pauseTask.getPauseDuration() != null || pauseTask.getTimeout() != null) {
-                        RunContext runContext = runContextFactory.of(executor.getFlow(), executor.getExecution());
+                        RunContext runContext = runContextInitializer.forExecutor((DefaultRunContext) runContextFactory.of(
+                            executor.getFlow(),
+                            executor.getExecution()
+                        ));
                         Duration duration = runContext.render(pauseTask.getPauseDuration()).as(Duration.class).orElse(null);
                         Duration timeout = runContext.render(pauseTask.getTimeout()).as(Duration.class).orElse(null);
-                        Pause.Behavior behavior = runContext.render(pauseTask.getBehavior()).as(Pause.Behavior.class).orElse(Pause.Behavior.RESUME);
+                        Pause.Behavior behavior  = runContext.render(pauseTask.getBehavior()).as(Pause.Behavior.class).orElse(Pause.Behavior.RESUME);
                         if (duration != null || timeout != null) { // rendering can lead to null, so we must re-check here
                             // if duration is set, we use it, and we use the Pause behavior as a state
                             // if no duration, we use the standard timeout property and use FAILED as the target state
@@ -837,7 +877,12 @@ public class ExecutorService {
             .filter(taskRun -> taskRun.getState().getCurrent().isCreated() && executor.getExecution().getFixtureForTaskRun(taskRun).isEmpty())
             .map(throwFunction(taskRun -> {
                     Task task = executor.getFlow().findTaskByTaskId(taskRun.getTaskId());
-                    RunContext runContext = runContextFactory.of(executor.getFlow(), task, executor.getExecution(), taskRun);
+                    RunContext runContext = runContextInitializer.forExecutor((DefaultRunContext) runContextFactory.of(
+                        executor.getFlow(),
+                        task,
+                        executor.getExecution(),
+                        taskRun
+                    ));
 
                     // inject the traceparent into the run context
                     textMapPropagator.ifPresent(propagator -> propagator.inject(Context.current(), runContext, RunContextTextMapSetter.INSTANCE));
@@ -860,7 +905,7 @@ public class ExecutorService {
                                 return workerTask;
                             } else {
                                 WorkerGroup.Fallback fallback = workerGroup.map(wg -> wg.getFallback()).orElse(WorkerGroup.Fallback.WAIT);
-                                return switch (fallback) {
+                                return switch(fallback) {
                                     case FAIL -> {
                                         runContext.logger()
                                             .error("No workers are available for worker group '{}', failing the task.", workerGroupKey);
@@ -894,10 +939,12 @@ public class ExecutorService {
         // mock WorkerTaskResult for mocked execution
         // submit TaskRun when receiving created, must be done after the state execution store
         boolean hasMockedWorkerTask = false;
-        record FixtureAndTaskRun(TaskFixture fixture, TaskRun taskRun) {
-        }
+        record FixtureAndTaskRun(TaskFixture fixture, TaskRun taskRun) {}
         if (executor.getExecution().getFixtures() != null) {
-            RunContext runContext = runContextFactory.of(executor.getFlow(), executor.getExecution());
+            RunContext runContext = runContextInitializer.forExecutor((DefaultRunContext) runContextFactory.of(
+                executor.getFlow(),
+                executor.getExecution()
+            ));
             List<WorkerTaskResult> workerTaskResults = executor.getExecution()
                 .getTaskRunList()
                 .stream()
@@ -910,6 +957,10 @@ public class ExecutorService {
                             variablesService.of(StorageContext.forTask(fixtureAndTaskRun.taskRun),
                                 fixtureAndTaskRun.fixture().getOutputs() == null ? null : runContext.render(fixtureAndTaskRun.fixture().getOutputs()))
                         )
+                        .withAssets(new AssetsInOut(
+                            executor.getFlow().findTaskByTaskId(fixtureAndTaskRun.taskRun.getTaskId()).getAssets().getInputs(),
+                            fixtureAndTaskRun.fixture().getAssets() == null ? null : fixtureAndTaskRun.fixture().getAssets()
+                        ))
                     )
                     .build()
                 ))
@@ -975,7 +1026,7 @@ public class ExecutorService {
 
     private boolean shouldSuspend(TaskRun taskRun, List<Breakpoint> breakpoints) {
         return taskRun.getState().getCurrent().isCreated() && breakpoints.stream()
-            .anyMatch(breakpoint -> taskRun.getTaskId().equals(breakpoint.getId()) && (breakpoint.getValue() == null || Objects.equals(taskRun.getValue(), breakpoint.getValue())));
+                .anyMatch(breakpoint -> taskRun.getTaskId().equals(breakpoint.getId()) && (breakpoint.getValue() == null || Objects.equals(taskRun.getValue(), breakpoint.getValue())));
     }
 
     private Executor handleExecutableTask(final Executor executor) {
@@ -1011,12 +1062,12 @@ public class ExecutorService {
                         return false;
                     }
 
-                    RunContext runContext = runContextFactory.of(
+                    RunContext runContext = runContextInitializer.forExecutor((DefaultRunContext) runContextFactory.of(
                         executor.getFlow(),
                         executableTask,
                         executor.getExecution(),
                         executableTaskRun
-                    );
+                    ));
                     List<SubflowExecution<?>> subflowExecutions = executableTask.createSubflowExecutions(runContext, flowExecutorInterface(), executor.getFlow(), executor.getExecution(), executableTaskRun);
                     if (subflowExecutions.isEmpty()) {
                         // if no executions we move the task to SUCCESS immediately
@@ -1113,6 +1164,10 @@ public class ExecutorService {
                             .taskRun(runningTaskRun
                                 .withAttempts(List.of(terminalAttempt))
                                 .withState(terminalState)
+                                .withAssets(new AssetsInOut(
+                                    Optional.ofNullable(workerTask.getTask().getAssets()).map(AssetsDeclaration::getInputs).orElse(Collections.emptyList()),
+                                    workerTask.getRunContext().assets().outputs()
+                                ))
                             )
                             .build()
                     );
@@ -1174,7 +1229,32 @@ public class ExecutorService {
                 )
                 .record(taskRun.getState().getDurationOrComputeIt());
 
-
+            if (!taskRun.getState().isFailed() && taskRun.getAssets() != null) {
+                AssetUser assetUser = new AssetUser(
+                    taskRun.getTenantId(),
+                    taskRun.getNamespace(),
+                    taskRun.getFlowId(),
+                    newExecution.getFlowRevision(),
+                    taskRun.getExecutionId(),
+                    taskRun.getId()
+                );
+                taskRun.getAssets().getInputs().forEach(assetId ->
+                    {
+                        try {
+                            assetService.assetLineage(assetUser, assetId);
+                        } catch (QueueException e) {
+                            log.warn("Unable to submit asset lineage event for asset {}", assetId, e);
+                        }
+                    }
+                );
+                taskRun.getAssets().getOutputs().forEach(asset -> {
+                    try {
+                        assetService.asyncUpsert(assetUser, asset);
+                    } catch (QueueException e) {
+                        log.warn("Unable to submit asset upsert event for asset {}", asset.getId(), e);
+                    }
+                });
+            }
         }
     }
 
@@ -1312,7 +1392,6 @@ public class ExecutorService {
     /**
      * Handle flow ExecutionChangedSLA on an executor.
      * If there are SLA violations, it will take care of updating the execution based on the SLA behavior.
-     *
      * @see #processViolation(RunContext, Executor, Violation)
      * <p>
      * WARNING: ATM, only the first violation will update the execution.
@@ -1322,7 +1401,10 @@ public class ExecutorService {
             return executor;
         }
 
-        RunContext runContext = runContextFactory.of(executor.getFlow(), executor.getExecution());
+        RunContext runContext = runContextInitializer.forExecutor((DefaultRunContext) runContextFactory.of(
+            executor.getFlow(),
+            executor.getExecution()
+        ));
         List<Violation> violations = slaService.evaluateExecutionChangedSLA(runContext, executor.getFlow(), executor.getExecution());
         if (!violations.isEmpty()) {
             metricRegistry

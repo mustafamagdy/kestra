@@ -10,6 +10,8 @@ import io.kestra.core.exceptions.IllegalVariableEvaluationException;
 import io.kestra.core.metrics.MetricRegistry;
 import io.kestra.core.models.Label;
 import io.kestra.core.models.assets.Asset;
+import io.kestra.core.models.assets.AssetsDeclaration;
+import io.kestra.core.models.assets.AssetsInOut;
 import io.kestra.core.models.executions.*;
 import io.kestra.core.models.flows.State;
 import io.kestra.core.models.tasks.Output;
@@ -375,6 +377,7 @@ public class DefaultWorker implements Worker {
         if (workerTask.getTask() instanceof RunnableTask) {
             this.run(workerTask, true);
         } else if (workerTask.getTask() instanceof WorkingDirectory workingDirectory) {
+
             DefaultRunContext runContext = runContextInitializer.forWorkingDirectory(((DefaultRunContext) workerTask.getRunContext()), workerTask);
             final RunContext workingDirectoryRunContext = runContext.clone();
 
@@ -598,7 +601,7 @@ public class DefaultWorker implements Worker {
 
                         if (workerTrigger.getTrigger() instanceof PollingTriggerInterface pollingTrigger) {
                             WorkerTriggerCallable workerCallable = new WorkerTriggerCallable(runContext, workerTrigger, pollingTrigger);
-                            State.Type state = callJob(workerCallable);
+                            io.kestra.core.models.flows.State.Type state = callJob(workerCallable);
 
                             if (workerCallable.getException() != null || !state.equals(SUCCESS)) {
                                 this.handleTriggerError(workerTrigger, workerCallable.getException());
@@ -615,7 +618,7 @@ public class DefaultWorker implements Worker {
                                 throwable -> this.handleTriggerError(workerTrigger, throwable),
                                 execution -> this.publishTriggerExecution(workerTrigger, Optional.of(execution))
                             );
-                            State.Type state = callJob(workerCallable);
+                            io.kestra.core.models.flows.State.Type state = callJob(workerCallable);
 
                             // here the realtime trigger fail before the publisher being call so we create a fail execution
                             if (workerCallable.getException() != null || !state.equals(SUCCESS)) {
@@ -701,7 +704,7 @@ public class DefaultWorker implements Worker {
                                 Variables variables = variablesService.of(StorageContext.forTask(workerTask.getTaskRun()), outputMap);
 
                                 TaskRunAttempt attempt = TaskRunAttempt.builder()
-                                    .state(new State().withState(SUCCESS))
+                                    .state(new io.kestra.core.models.flows.State().withState(SUCCESS))
                                     .workerId(this.id)
                                     .build();
                                 List<TaskRunAttempt> attempts = this.addAttempt(workerTask, attempt);
@@ -730,7 +733,7 @@ public class DefaultWorker implements Worker {
                     workerTask.getTaskRun().toString(true) + "'"
                 );
             }
-            State.Type state = lastAttempt.getState().getCurrent();
+            io.kestra.core.models.flows.State.Type state = lastAttempt.getState().getCurrent();
 
             if (shutdown.get() && serverConfig.workerTaskRestartStrategy() != WorkerTaskRestartStrategy.NEVER && state.isFailed()) {
                 // if the Worker is terminating and the task is not in success, it may have been terminated by the worker
@@ -762,17 +765,13 @@ public class DefaultWorker implements Worker {
 
             workerTask = workerTask.withTaskRun(workerTask.getTaskRun().withState(state));
 
-            List<Asset> outputAssets = new ArrayList<>();
-            if (workerTask.getTaskRun().getState().isTerminated() && dynamicTaskRuns.stream().map(TaskRun::getState).allMatch(State::isTerminated)) {
-                outputAssets.addAll(runContext.assets().outputs());
-            }
-            WorkerTaskResult workerTaskResult = new WorkerTaskResult(workerTask.getTaskRun(), dynamicTaskRuns, outputAssets);
+            WorkerTaskResult workerTaskResult = new WorkerTaskResult(workerTask.getTaskRun(), dynamicTaskRuns);
 
             this.workerTaskResultQueue.emit(workerTaskResult);
 
             // upload the cache file, hash may not be present if we didn't succeed in computing it
             if (workerTask.getTask().getTaskCache() != null && workerTask.getTask().getTaskCache().getEnabled() && hash.isPresent() &&
-                (state == SUCCESS || state == WARNING)) {
+                (state == State.Type.SUCCESS || state == State.Type.WARNING)) {
                 runContext.logger().info("Uploading a cache entry for task '{}'", workerTask.getTask().getId());
 
                 try (ByteArrayOutputStream bos = new ByteArrayOutputStream();
@@ -903,9 +902,9 @@ public class DefaultWorker implements Worker {
 
         if (!(workerTask.getTask() instanceof RunnableTask<?> task)) {
             // This should never happen but better to deal with it than crashing the Worker
-            var state = fail(workerTask.getTask());
+            var state = State.Type.fail(workerTask.getTask());
             TaskRunAttempt attempt = TaskRunAttempt.builder()
-                .state(new State().withState(state))
+                .state(new io.kestra.core.models.flows.State().withState(state))
                 .workerId(this.id)
                 .build();
             List<TaskRunAttempt> attempts = this.addAttempt(workerTask, attempt);
@@ -916,7 +915,7 @@ public class DefaultWorker implements Worker {
         }
 
         TaskRunAttempt.TaskRunAttemptBuilder builder = TaskRunAttempt.builder()
-            .state(new State().withState(RUNNING))
+            .state(new io.kestra.core.models.flows.State().withState(RUNNING))
             .workerId(this.id);
 
         // emit the attempt so the execution knows that the task is in RUNNING
@@ -931,7 +930,7 @@ public class DefaultWorker implements Worker {
 
         // run it
         WorkerTaskCallable workerTaskCallable = new WorkerTaskCallable(workerTask, task, runContext, metricRegistry);
-        State.Type state = callJob(workerTaskCallable);
+        io.kestra.core.models.flows.State.Type state = callJob(workerTaskCallable);
 
         metricRunningCount.decrementAndGet();
 
@@ -958,7 +957,14 @@ public class DefaultWorker implements Worker {
 
         try {
             Variables variables = variablesService.of(StorageContext.forTask(taskRun), workerTaskCallable.getTaskOutput());
-            taskRun = taskRun.withOutputs(variables);
+            List<Asset> outputAssets = runContext.assets().outputs();
+            if (Optional.ofNullable(workerTask.getTask().getAssets()).map(AssetsDeclaration::getOutputs).isPresent()) {
+                outputAssets.addAll(workerTask.getTask().getAssets().getOutputs());
+            }
+            taskRun = taskRun.withOutputs(variables).withAssets(new AssetsInOut(
+                Optional.ofNullable(workerTask.getTask().getAssets()).map(AssetsDeclaration::getInputs).orElse(null),
+                outputAssets
+            ));
         } catch (Exception e) {
             logger.warn("Unable to save output on taskRun '{}'", taskRun, e);
         }
@@ -967,7 +973,7 @@ public class DefaultWorker implements Worker {
             .withTaskRun(taskRun);
     }
 
-    private State.Type callJob(AbstractWorkerCallable workerJobCallable) {
+    private io.kestra.core.models.flows.State.Type callJob(AbstractWorkerCallable workerJobCallable) {
         synchronized (this) {
             workerCallableReferences.add(workerJobCallable);
         }
@@ -983,7 +989,7 @@ public class DefaultWorker implements Worker {
             // should only occur if it fails in the tracing code which should be unexpected
             // we add the exception to have some log in that case
             workerJobCallable.exception = e;
-            return FAILED;
+            return State.Type.FAILED;
         } finally {
             synchronized (this) {
                 workerCallableReferences.remove(workerJobCallable);
