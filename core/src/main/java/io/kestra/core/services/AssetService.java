@@ -19,7 +19,7 @@ public class AssetService {
         // No-op
     }
 
-    public List<Runnable> commandsListeners(Class<?> queueType) throws QueueException {
+    public List<Runnable> eventListeners(Class<?> queueType) throws QueueException {
         return Collections.emptyList();
     }
 }

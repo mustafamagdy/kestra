@@ -8,15 +8,12 @@ import io.kestra.core.services.AssetManagerFactory;
 import io.kestra.core.services.AssetService;
 import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.annotation.Replaces;
-import io.micronaut.test.annotation.MockBean;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import org.apache.commons.lang3.tuple.Pair;
 import org.mockito.Mockito;
 
 import java.util.ArrayList;
-import java.util.Collection;
-import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeoutException;
@@ -38,7 +35,7 @@ public class AssetTestCase {
     public void staticAndDynamicAssets(String tenantId) throws QueueException, TimeoutException {
         Execution execution = testRunnerUtils.runOne(tenantId, "io.kestra.tests", "assets");
 
-        Mockito.verify(mockedAssetService, Mockito.times(1)).commandsListeners(Mockito.eq(Executor.class));
+        Mockito.verify(mockedAssetService, Mockito.times(1)).eventListeners(Mockito.eq(Executor.class));
 
         List<TaskRun> taskRuns = execution.getTaskRunList().stream().toList();
         assertThat(taskRuns).map(TaskRun::getAssets).map(AssetsInOut::getInputs).satisfiesExactly(

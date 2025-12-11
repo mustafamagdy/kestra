@@ -22,8 +22,7 @@ import java.util.*;
     @JsonSubTypes.Type(value = TableAsset.class, name = TableAsset.ASSET_TYPE),
     @JsonSubTypes.Type(value = FileAsset.class, name = FileAsset.ASSET_TYPE),
     @JsonSubTypes.Type(value = DatasetAsset.class, name = DatasetAsset.ASSET_TYPE),
-    @JsonSubTypes.Type(value = VmAsset.class, name = VmAsset.ASSET_TYPE),
-    @JsonSubTypes.Type(value = ExternalAsset.class, name = VmAsset.ASSET_TYPE)
+    @JsonSubTypes.Type(value = ExternalAsset.class, name = ExternalAsset.ASSET_TYPE)
 })
 @Getter
 @Setter
